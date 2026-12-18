@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="robots" content="noindex">
+  <title>Island Hero</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <!-- "black": oyun durum cubugunun altindan baslar. "black-translucent" ust menuleri saatin altinda birakiyor, iOS de orayi bulaniklastiriyordu. -->
+  <meta name="apple-mobile-web-app-status-bar-style" content="black">
+  <meta name="apple-mobile-web-app-title" content="Island Hero">
+  <link rel="apple-touch-icon" href="icon.png">
+  <link rel="icon" href="icon.png">
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: none; background: #3FB6F2; }
+    body { position: fixed; inset: 0; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent;
+           font-family: -apple-system, "Segoe UI", Roboto, sans-serif; }
+    #game { position: absolute; inset: 0; margin: 0 auto; width: 100%; overflow: hidden; }
+    #canvas { display: block; width: 100%; height: 100%; touch-action: none; outline: none; background: #3FB6F2; }
+    /* Genis ekranda (bilgisayar, yatay iPad) oyun dikey bir sutunda kalir */
+    @media (min-aspect-ratio: 3/4) { #game { width: 62vh; } }
+    #safe-probe { position: fixed; visibility: hidden; pointer-events: none; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+    #loading { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 20px;
+               background: linear-gradient(#3FB6F2, #BFEFFF); color: #fff; }
+    #loading img { width: 128px; height: 128px; border-radius: 28px; }
+    #bar { width: 200px; height: 12px; border-radius: 6px; background: rgba(0,0,0,.2); overflow: hidden; }
+    #fill { width: 0; height: 100%; background: #FFD84D; transition: width .3s; }
+    #percent { margin-top: -8px; font-size: 18px; font-weight: 700; text-shadow: 0 1px 2px rgba(0,0,0,.3); }
+    #message { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; padding: 32px; text-align: center;
+               background: #17384a; color: #fff; font-size: 20px; }
+    /* Cerceve icinde (itch.io sayfasi) acilirken cikan secim */
+    #frame { display: none; flex-direction: column; align-items: center; gap: 14px; max-width: 300px; padding: 0 20px; text-align: center; font-size: 16px; text-shadow: 0 1px 2px rgba(0,0,0,.35); }
+    #frame a, #frame button { width: 100%; box-sizing: border-box; padding: 15px 12px; border: 0; border-radius: 12px; color: #fff; text-decoration: none; font: 600 17px inherit; font-family: inherit; }
+    #newtab { background: #2f9e4f; }
+    #playhere { background: rgba(0,0,0,.3); }
+    /* Telefon yatay tutulursa */
+    @media (orientation: landscape) and (max-height: 500px) { #message.rotate { display: flex; } }
+  </style>
+</head>
+<body>
+  <div id="safe-probe"></div>
+  <div id="game">
+    <canvas id="canvas" tabindex="-1"></canvas>
+    <div id="loading">
+      <img src="icon.png" alt="">
+      <div id="bar"><div id="fill"></div></div>
+      <div id="percent"></div>
+      <div id="frame">
+        <div id="why"></div>
+        <a id="newtab" target="_blank" rel="noopener"></a>
+        <button id="playhere"></button>
+      </div>
+    </div>
+  </div>
+  <div id="message" class="rotate"></div>
+  <script>
+    // Yazilar derlemede UI dil tablosundan gelir (Stage21Web.cs)
+    var TEXT = {
+      tr: { rotate: "Lütfen telefonunu dik tut.", newtab: "Kendi sekmesinde aç (önerilir)", why: "Tarayıcın, oyunu bu sayfanın içinde oynarsan ilerlemeni silebilir.", here: "Yine de burada oyna", error: "Oyun açılamadı. Sayfayı yenile veya diğer sekmeleri kapatıp tekrar dene." },
+      en: { rotate: "Please hold your phone upright.", newtab: "Open in its own tab (recommended)", why: "Your browser may erase your progress if you play inside this page.", here: "Play here anyway", error: "The game could not start. Reload the page, or close other tabs and try again." }
+    }[(navigator.language || "en").toLowerCase().indexOf("tr") === 0 ? "tr" : "en"];
+    var message = document.getElementById("message");
+    message.textContent = TEXT.rotate;
+
+    // itch.io cercevesinde Safari kaydi saklamayabilir: once oyunu kendi sekmesinde acmayi oner
+    var framed = true;
+    try { framed = window.self !== window.top; } catch (e) { }
+    var mobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    var ask = framed && mobile;
+    if (ask) {
+      var link = document.getElementById("newtab"), here = document.getElementById("playhere"), choice = document.getElementById("frame"), bar = document.getElementById("bar");
+      document.getElementById("why").textContent = TEXT.why;
+      link.href = window.location.href;
+      link.textContent = TEXT.newtab;
+      here.textContent = TEXT.here;
+      here.onclick = function () { choice.style.display = "none"; bar.style.display = ""; progress(0); start(); };
+      bar.style.display = "none";
+      choice.style.display = "flex";
+    }
+
+    // Sayfa kaymasin, yakinlasmasin
+    ["gesturestart", "gesturechange", "dblclick", "contextmenu"].forEach(function (n) {
+      document.addEventListener(n, function (e) { e.preventDefault(); }, { passive: false });
+    });
+    document.addEventListener("touchmove", function (e) { e.preventDefault(); }, { passive: false });
+
+    // iPhone'da Paylas'a basinca (ya da bir tarayici eklentisi) sayfada oyuna ait olmayan bir betik hata verebilir.
+    // Tarayici boyle hatalarin ayrintisini gizler: "Script error.", dosya yok. Unity bunu oyun hatasi sanip pencere acmasin.
+    // Oyunun kendi hatalarinda dosya ve ayrinti bulunur, onlar eskisi gibi gosterilir.
+    window.addEventListener("error", function (e) {
+      if (e.filename || e.error || !/^Script error\.?$/.test(e.message || "")) return;
+      e.stopImmediatePropagation();
+      console.warn("Oyun disindan gelen hata yok sayildi");
+    }, true);
+
+    // Kare siniri (pil): oyun saniyede kac kare cizecegini soyler (FrameRateGovernor), fazlasi atlanir.
+    // Dokununca beklemeden yeni kare cizilir. Sayfa gizliyken hic cizilmez.
+    (function () {
+      var real = window.requestAnimationFrame.bind(window), interval = 1000 / 60, next = 0, frame = -1, open = true;
+      window.islandHeroFrameRate = function (rate) { interval = rate > 0 ? 1000 / rate : 0; next = 0; };
+      window.requestAnimationFrame = function (callback) {
+        return real(function step(now) {
+          if (now !== frame) { // Karar kare basina bir kez: Unity'nin ayni karede birden cok isi var
+            frame = now;
+            open = document.visibilityState !== "hidden" && now >= next - 2;
+            if (open) next = now - next > interval ? now + interval : next + interval;
+          }
+          if (open) callback(now); else real(step);
+        });
+      };
+      ["touchstart", "mousedown"].forEach(function (n) { window.addEventListener(n, function () { next = 0; }, true); });
+    })();
+
+    function showError() { message.className = ""; message.textContent = TEXT.error; message.style.display = "flex"; }
+
+    var config = {
+      dataUrl: "Build/e439bc372131693d734766316a294f03.data",
+      frameworkUrl: "Build/82af0c7c13aa18b9e7843be691cf6c3c.framework.js",
+      codeUrl: "Build/19fd8429e9cfa20645d4d6706de9e4a8.wasm",
+      streamingAssetsUrl: "StreamingAssets",
+      companyName: "Blue Island Games",
+      productName: "Island Hero",
+      productVersion: "0.21.0",
+      devicePixelRatio: Math.min(window.devicePixelRatio || 1, mobile ? 2 : 1.5), // iPhone'da 3 kat cozunurluk bellegi tuketir
+      // Dosya adlari icerige gore degisir: adi ayni olan dosya yeniden indirilmez
+      cacheControl: function (url) { return /\.(data|bundle)(\.gz)?$/.test(url) ? "immutable" : "no-store"; },
+      showBanner: function (text, type) { if (type === "error") { console.error(text); showError(); } else console.warn(text); }
+    };
+    // Ilerleme: inen bayt / toplam bayt (toplami derleme yazar, Stage21Web.cs), sonra oyunun hazirlanmasi
+    var turkish = (navigator.language || "en").toLowerCase().indexOf("tr") === 0, shown = -1, received = 0, totalBytes = 55596218;
+    function progress(p) {
+      p = Math.min(100, Math.floor(p));
+      if (p <= shown) return;
+      shown = p;
+      document.getElementById("fill").style.width = p + "%";
+      document.getElementById("percent").textContent = turkish ? "%" + p : p + "%";
+    }
+    function counted(response) {
+      if (!response.ok || !response.body || !totalBytes || !window.ReadableStream) return response;
+      try {
+        var reader = response.body.getReader();
+        var stream = new ReadableStream({
+          pull: function (controller) {
+            return reader.read().then(function (part) {
+              if (part.done) { controller.close(); return; }
+              received += part.value.length;
+              progress(received / totalBytes * 85);
+              controller.enqueue(part.value);
+            });
+          },
+          cancel: function (reason) { return reader.cancel(reason); }
+        });
+        return new Response(stream, { status: response.status, statusText: response.statusText, headers: response.headers });
+      } catch (e) { return response; }
+    }
+    // Oyun sahneyi kurup kahramani yerine koyunca haber verir (SceneTravel); o ana kadar bu ekran durur
+    var finished = false;
+    window.islandHeroReady = function () {
+      if (finished) return;
+      finished = true;
+      progress(100);
+      window.islandHeroReadyTime = performance.now();
+      var screen = document.getElementById("loading");
+      screen.style.transition = "opacity .3s";
+      screen.style.opacity = "0";
+      setTimeout(function () { screen.remove(); }, 320);
+    };
+
+    // Kod dosyasini (.wasm) tarayicida sakla: bazi tarayicilar buyuk dosyayi saklamaz ve her acilista yeniden indirir.
+    // Dosya adi icerige gore degistigi icin yeni surum kendiliginden iner, eskisi silinir.
+    var realFetch = window.fetch, codeUrl = new URL(config.codeUrl, document.URL).href, dataUrl = new URL(config.dataUrl, document.URL).href;
+    window.fetch = function (request) {
+      var url = typeof request === "string" ? new URL(request, document.URL).href : "";
+      var result = realFetch.apply(window, arguments);
+      return url === dataUrl || url === codeUrl ? result.then(counted) : result;
+    };
+    if (window.caches && window.isSecureContext) {
+      var countedFetch = window.fetch;
+      window.fetch = function (request, options) {
+        if (typeof request !== "string" || new URL(request, document.URL).href !== codeUrl) return countedFetch.apply(window, arguments);
+        var download = function () { return countedFetch.call(window, request, options); };
+        return caches.open("IslandHeroCode").then(function (cache) {
+          return cache.match(codeUrl).then(function (stored) {
+            if (stored) return stored;
+            return download().then(function (response) {
+              if (response.ok) {
+                var copy = response.clone();
+                cache.keys().then(function (old) { return Promise.all(old.map(function (key) { return cache.delete(key); })); })
+                  .then(function () { return cache.put(codeUrl, copy); }).catch(function () { });
+              }
+              return response;
+            });
+          });
+        }).catch(download);
+      };
+    }
+    var loader = document.createElement("script");
+    loader.src = "Build/c9a71665e6fe15a83b435518864214ba.loader.js";
+    loader.onerror = showError;
+    loader.onload = function () {
+      createUnityInstance(document.getElementById("canvas"), config, function (p) {
+        if (p >= 0.9) progress(85 + (p - 0.9) * 50); else if (!totalBytes) progress(p * 90);
+      }).then(function (instance) {
+        window.unityInstance = instance;
+        progress(92);
+        setTimeout(window.islandHeroReady, 15000); // Haber gelmezse ekran takili kalmasin
+      }).catch(function (e) { console.error(e); showError(); });
+    };
+    function start() { document.body.appendChild(loader); }
+    if (!ask) { progress(0); start(); }
+  </script>
+</body>
+</html>
